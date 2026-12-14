@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>邏輯合成 Logic Synthesis</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0b1020;color:#e8ecf8}
+header{padding:20px 16px 8px;max-width:1100px;margin:auto}h1{margin:0;font-size:1.55rem}h1 span{color:#7dd3fc;font-size:1rem}
+.sub{color:#aab4d4;line-height:1.6}.wrap{max-width:1100px;margin:auto;padding:12px 16px 32px}
+.card{background:#151b33;border:1px solid #2a3358;border-radius:14px;padding:16px;margin:12px 0}
+.grid{display:grid;grid-template-columns:1fr;gap:12px}@media(min-width:820px){.grid{grid-template-columns:1fr 1fr}}
+button{background:#26315c;color:#e8ecf8;border:1px solid #3b4a85;border-radius:9px;padding:8px 11px;margin:3px;cursor:pointer}
+button.on{background:#1d4ed8;color:#fff}select{background:#0e1430;color:#e8ecf8;border:1px solid #3b4a85;border-radius:8px;padding:8px}
+table{border-collapse:collapse;font-size:.92rem}td,th{padding:5px 9px;border:1px solid #28335f;text-align:center}
+td.cell{cursor:pointer;font-weight:700;min-width:44px}td.v1{background:#14532d;color:#bbf7d0}td.v0{background:#1e293b;color:#94a3b8}td.vx{background:#713f12;color:#fde68a}
+.expr{font-size:1.15rem;color:#7dd3fc;word-break:break-all;line-height:1.6}
+.small{color:#93a0c4;font-size:.88rem;line-height:1.65}.good{color:#4ade80}.warn{color:#fbbf24}
+canvas{width:100%;height:auto;display:block;background:#0a0f22;border-radius:10px}
+footer{color:#93a0c4;line-height:1.7}.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<header>
+<h1>邏輯合成 <span>Logic Synthesis</span></h1>
+<p class="sub">Quine–McCluskey 精確最小化：質蘊涵項（prime implicants）生成 → 本質質蘊涵項 → 分支定界精確覆蓋（exact cover，含 don't-care），再做 NAND / NOR / XOR 技術映射與面積–延遲估計。點真值表輸出格循環 0 → 1 → X。</p>
+</header>
+<div class="wrap">
+<div class="card">
+<label>變數數 <select id="nvars"><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
+<span id="presets"></span>
+<p class="small">預設：多數決、全加器 Sum / Carry、XOR、BCD 奇數（10–15 為 don't-care）、質數偵測（4 變數）。</p>
+</div>
+<div class="grid">
+<section class="card"><h2>真值表</h2><div class="scroll" id="truth"></div>
+<p class="small" id="mintermInfo"></p></section>
+<section class="card"><h2>卡諾圖 K-map（≤4 變數）</h2><canvas id="kmap" width="640" height="420"></canvas>
+<p class="small">格雷碼排列；綠=1、灰=0、黃=X（don't-care）。5 變數時改以真值表呈現。</p></section>
+</div>
+<div class="card"><h2>最小化結果</h2><div id="result"></div></div>
+<div class="card"><h2>技術映射 Technology Mapping（面積–延遲）</h2><div class="scroll" id="mapping"></div>
+<p class="warn">⚠ 誠實標示：QM 對 ≤5 變數為精確最小化（Espresso 對大函數用啟發式，本站不冒充）；面積/延遲為示意 cell library 單位（非真實 PDK），未含繞線、扇出負載與功耗。XOR 映射僅在偵測到 XOR/XNOR/同位元（parity）結構時提供。</p></div>
+<footer class="card"><p><strong>免責聲明：</strong>本網站為非營利教育用途，僅供教學與概念理解，不構成晶片設計或 sign-off 依據。</p></footer>
+</div>
+<script>
+'use strict';
+const VARNAMES=['A','B','C','D','E'];
+/* term: {bits, mask} mask bit=1 means variable present; bit position n-1-i for var i */
+function termCovers(term,minterm){return (minterm&term.mask)===(term.bits&term.mask);}
+function termLiterals(term){let c=0,m=term.mask;while(m){c+=m&1;m>>=1;}return c;}
+function termString(term,n){
+  if(term.mask===0)return '1';
+  let s='';for(let i=0;i<n;i++){const bit=1<<(n-1-i);
+    if(term.mask&bit)s+=VARNAMES[i]+((term.bits&bit)?'':"'");}
+  return s;
+}
+function primeImplicants(n,minterms,dontCares){
+  const all=[...new Set([...minterms,...dontCares])];
+  let current=all.map(m=>({bits:m,mask:(1<<n)-1}));
+  const primes=[],seen=new Set();
+  const key=t=>t.bits+'/'+t.mask;
+  while(current.length){
+    const used=new Set(),next=[],nextSeen=new Set();
+    for(let i=0;i<current.length;i++)for(let j=i+1;j<current.length;j++){
+      const a=current[i],b=current[j];
+      if(a.mask!==b.mask)continue;
+      const diff=(a.bits^b.bits)&a.mask;
+      if(diff&& (diff&(diff-1))===0){ /* differ in exactly one cared bit */
+        const merged={bits:a.bits&~diff,mask:a.mask&~diff};
+        used.add(i);used.add(j);
+        if(!nextSeen.has(key(merged))){nextSeen.add(key(merged));next.push(merged);}
+      }
+    }
+    current.forEach((t,i)=>{if(!used.has(i)&&!seen.has(key(t))){seen.add(key(t));primes.push(t);}});
+    current=next;
+  }
+  /* keep only primes covering at least one real minterm */
+  return primes.filter(p=>minterms.some(m=>termCovers(p,m)));
+}
+function exactCover(n,minterms,primes){
+  if(!minterms.length)return {chosen:[],essential:[]};
+  const coverOf=primes.map(p=>minterms.filter(m=>termCovers(p,m)));
+  const essentialIdx=new Set();
+  minterms.forEach(m=>{
+    const covering=primes.map((p,i)=>i).filter(i=>termCovers(primes[i],m));
+    if(covering.length===1)essentialIdx.add(covering[0]);
+  });
+  let best=null;
+  const cost=idxs=>[idxs.length,idxs.reduce((s,i)=>s+termLiterals(primes[i]),0)];
+  const better=(a,b)=>!b||a[0]<b[0]||(a[0]===b[0]&&a[1]<b[1]);
+  /* branch and bound: pick uncovered minterm with fewest covering primes */
+  function search(chosen,uncovered){
+    if(!uncovered.length){
+      const c=cost(chosen);if(better(c,best&&best.cost))best={chosen:chosen.slice(),cost:c};
+      return;
+    }
+    if(best&&chosen.length>=best.cost[0])return; /* cannot beat term count */
+    let target=null,targetOpts=null;
+    for(const m of uncovered){
+      const opts=primes.map((p,i)=>i).filter(i=>!chosen.includes(i)&&termCovers(primes[i],m));
+      if(!targetOpts||opts.length<targetOpts.length){target=m;targetOpts=opts;if(opts.length<=1)break;}
+    }
+    /* try cheaper (fewer literals) primes first for good early bound */
+    targetOpts.sort((a,b)=>termLiterals(primes[a])-termLiterals(primes[b]));
+    for(const i of targetOpts){
+      search([...chosen,i],uncovered.filter(m=>!termCovers(primes[i],m)));
+    }
+  }
+  search([],minterms.slice());
+  return {chosen:best.chosen.map(i=>primes[i]),
+          essential:[...essentialIdx].map(i=>primes[i])};
+}
+function minimize(n,truth){ /* truth: array length 2^n of 0/1/2(X) */
+  const minterms=[],dc=[],zeros=[];
+  truth.forEach((v,m)=>{if(v===1)minterms.push(m);else if(v===2)dc.push(m);else zeros.push(m);});
+  if(!minterms.length)return {n,minterms,dontCares:dc,zeros,primes:[],essential:[],terms:[],
+    sop:'0',pos:'0',literalCount:0};
+  if(!zeros.length)return {n,minterms,dontCares:dc,zeros,primes:[{bits:0,mask:0}],essential:[{bits:0,mask:0}],
+    terms:[{bits:0,mask:0}],sop:'1',pos:'1',literalCount:0};
+  const primes=primeImplicants(n,minterms,dc);
+  const {chosen,essential}=exactCover(n,minterms,primes);
+  const sop=chosen.map(t=>termString(t,n)).join(' + ');
+  /* POS via minimizing complement, then De Morgan */
+  const cPrimes=primeImplicants(n,zeros,dc);
+  const cChosen=exactCover(n,zeros,cPrimes).chosen;
+  const pos=cChosen.map(t=>{
+    const lits=[];for(let i=0;i<n;i++){const bit=1<<(n-1-i);
+      if(t.mask&bit)lits.push(VARNAMES[i]+((t.bits&bit)?"'":''));}
+    return '('+lits.join(' + ')+')';
+  }).join(' · ');
+  return {n,minterms,dontCares:dc,zeros,primes,essential,terms:chosen,
+    complementTerms:cChosen,sop,pos,
+    literalCount:chosen.reduce((s,t)=>s+termLiterals(t),0)};
+}
+function evalSOP(terms,m){return terms.some(t=>termCovers(t,m))?1:0;}
+function verify(n,truth,terms){
+  for(let m=0;m<(1<<n);m++){if(truth[m]===2)continue;
+    if(evalSOP(terms,m)!==truth[m])return false;}
+  return true;
+}
+/* ---------- technology mapping ---------- */
+const CELLS={
+  INV:{area:1,delay:1.0,transistors:2},NAND2:{area:2,delay:1.2,transistors:4},
+  NAND3:{area:3,delay:1.5,transistors:6},NAND4:{area:4,delay:1.9,transistors:8},
+  NAND5:{area:5,delay:2.3,transistors:10},
+  NOR2:{area:2,delay:1.3,transistors:4},NOR3:{area:3,delay:1.7,transistors:6},
+  NOR4:{area:4,delay:2.1,transistors:8},NOR5:{area:5,delay:2.5,transistors:10},
+  XOR2:{area:4,delay:2.0,transistors:12},XNOR2:{area:4,delay:2.0,transistors:12},
+  AND2:{area:3,delay:1.7,transistors:6},OR2:{area:3,delay:1.8,transistors:6}
+};
+function gateName(kind,k){ /* kind NAND/NOR with k inputs, k>=2 */
+  if(k===1)return 'INV';
+  return kind+Math.min(k,5);
+}
+function summarize(gates){ /* gates: [{cell,depth}] depth in delay units at output */
+  return {gateCount:gates.length,
+    area:gates.reduce((s,g)=>s+CELLS[g.cell].area,0),
+    transistors:gates.reduce((s,g)=>s+CELLS[g.cell].transistors,0),
+    delay:gates.length?Math.max.apply(null,gates.map(g=>g.depth)):0,
+    cells:gates.map(g=>g.cell)};
+}
+function mapSOP(min,style){ /* style 'NAND' (NAND-NAND) or 'ANDOR' baseline */
+  const n=min.n,terms=min.terms;
+  if(!terms.length)return Object.assign({style:style==='NAND'?'NAND–NAND':'AND–OR（基準）',note:'常數 0（tie-low）'},summarize([]));
+  if(terms.length===1&&terms[0].mask===0)
+    return Object.assign({style:style==='NAND'?'NAND–NAND':'AND–OR（基準）',note:'常數 1（tie-high）'},summarize([]));
+  const gates=[],invDepth={};
+  /* shared inverters for complemented literals */
+  for(let i=0;i<n;i++){const bit=1<<(n-1-i);
+    if(terms.some(t=>(t.mask&bit)&&!(t.bits&bit))){gates.push({cell:'INV',depth:CELLS.INV.delay});invDepth[i]=CELLS.INV.delay;}}
+  const litDepth=(t,i)=>{const bit=1<<(n-1-i);return (t.bits&bit)?0:(invDepth[i]||0);};
+  const termDepths=terms.map(t=>{
+    const lits=[];for(let i=0;i<n;i++)if(t.mask&(1<<(n-1-i)))lits.push(i);
+    const inDepth=Math.max.apply(null,[0].concat(lits.map(i=>litDepth(t,i))));
+    if(lits.length===1)return inDepth; /* single literal passes through */
+    const cell=style==='NAND'?gateName('NAND',lits.length):gateName('AND',2);
+    /* AND baseline: tree of AND2 */
+    if(style!=='NAND'){
+      let d=inDepth,remaining=lits.length;
+      while(remaining>1){gates.push({cell:'AND2',depth:d+CELLS.AND2.delay});d+=CELLS.AND2.delay;remaining=Math.ceil(remaining/2);}
+      return d;
+    }
+    const d=inDepth+CELLS[cell].delay;gates.push({cell,depth:d});return d;
+  });
+  if(terms.length===1){
+    if(style==='NAND'&&termLiterals(terms[0])>1){ /* NAND output needs inversion to get AND */
+      gates.push({cell:'INV',depth:termDepths[0]+CELLS.INV.delay});
+    }
+  }else{
+    const inDepth=Math.max.apply(null,termDepths);
+    if(style==='NAND'){
+      const cell=gateName('NAND',terms.length);
+      gates.push({cell,depth:inDepth+CELLS[cell].delay});
+    }else{
+      let d=inDepth,remaining=terms.length;
+      while(remaining>1){gates.push({cell:'OR2',depth:d+CELLS.OR2.delay});d+=CELLS.OR2.delay;remaining=Math.ceil(remaining/2);}
+    }
+  }
+  return Object.assign({style:style==='NAND'?'NAND–NAND':'AND–OR（基準）',note:''},summarize(gates));
+}
+function mapPOS(min){ /* NOR-NOR from POS clauses */
+  const n=min.n,clauses=min.complementTerms||[];
+  if(!min.terms.length)return Object.assign({style:'NOR–NOR',note:'常數 0'},summarize([]));
+  if(min.terms.length===1&&min.terms[0].mask===0)
+    return Object.assign({style:'NOR–NOR',note:'常數 1'},summarize([]));
+  const gates=[],invDepth={};
+  /* clause literal is complemented in POS when complement-term bit=1 */
+  for(let i=0;i<n;i++){const bit=1<<(n-1-i);
+    if(clauses.some(t=>(t.mask&bit)&&(t.bits&bit))){gates.push({cell:'INV',depth:CELLS.INV.delay});invDepth[i]=CELLS.INV.delay;}}
+  const clauseDepths=clauses.map(t=>{
+    const lits=[];for(let i=0;i<n;i++)if(t.mask&(1<<(n-1-i)))lits.push(i);
+    const inDepth=Math.max.apply(null,[0].concat(lits.map(i=>{
+      const bit=1<<(n-1-i);return (t.bits&bit)?(invDepth[i]||0):0;})));
+    if(lits.length===1)return inDepth;
+    const cell=gateName('NOR',lits.length);
+    const d=inDepth+CELLS[cell].delay;gates.push({cell,depth:d});return d;
+  });
+  if(clauses.length===1){
+    if(termLiterals(clauses[0])>1)gates.push({cell:'INV',depth:clauseDepths[0]+CELLS.INV.delay});
+  }else{
+    const cell=gateName('NOR',clauses.length);
+    gates.push({cell,depth:Math.max.apply(null,clauseDepths)+CELLS[cell].delay});
+  }
+  return Object.assign({style:'NOR–NOR',note:''},summarize(gates));
+}
+function detectXOR(n,truth){
+  /* parity / inverted parity over a subset of variables (care points only) */
+  for(let sub=1;sub<(1<<n);sub++){
+    if((sub&(sub-1))===0)continue; /* need >=2 vars */
+    for(const inv of [0,1]){
+      let ok=true,seen=false;
+      for(let m=0;m<(1<<n);m++){if(truth[m]===2)continue;seen=true;
+        let parity=0;for(let i=0;i<n;i++)if(sub&(1<<(n-1-i)))parity^=(m>>(n-1-i))&1;
+        if((parity^inv)!==truth[m]){ok=false;break;}}
+      if(ok&&seen){
+        const vars=[];for(let i=0;i<n;i++)if(sub&(1<<(n-1-i)))vars.push(i);
+        return {vars,inverted:!!inv};
+      }
+    }
+  }return null;
+}
+function mapXOR(n,truth){
+  const det=detectXOR(n,truth);if(!det)return null;
+  const gates=[];let depth=0,remaining=det.vars.length;
+  while(remaining>1){depth+=CELLS.XOR2.delay;
+    const pairs=Math.floor(remaining/2);
+    for(let i=0;i<pairs;i++)gates.push({cell:'XOR2',depth});
+    remaining=pairs+(remaining%2);}
+  if(det.inverted){gates.push({cell:'INV',depth:depth+CELLS.INV.delay});}
+  const names=det.vars.map(i=>VARNAMES[i]).join(' ⊕ ');
+  return Object.assign({style:'XOR 樹',note:(det.inverted?'¬(':'')+names+(det.inverted?')':'')},summarize(gates));
+}
+function mapTechnology(n,truth){
+  const min=minimize(n,truth);
+  const out=[mapSOP(min,'NAND'),mapPOS(min),mapSOP(min,'ANDOR')];
+  const x=mapXOR(n,truth);if(x)out.push(x);
+  out.sort((a,b)=>a.area-b.area||a.delay-b.delay);
+  return {min,mappings:out};
+}
+/* ---------- presets & UI ---------- */
+const PRESETS={
+  majority:{label:'多數決 Majority',n:3,fn:m=>(((m>>2)&1)+((m>>1)&1)+(m&1))>=2?1:0},
+  sum:{label:'全加器 Sum',n:3,fn:m=>(((m>>2)&1)^((m>>1)&1)^(m&1))},
+  carry:{label:'全加器 Carry',n:3,fn:m=>(((m>>2)&1)+((m>>1)&1)+(m&1))>=2?1:0},
+  xor2:{label:'XOR（2 變數）',n:2,fn:m=>(((m>>1)&1)^(m&1))},
+  bcd:{label:'BCD 奇數（dc）',n:4,fn:m=>m>9?2:(m&1)},
+  prime:{label:'質數偵測',n:4,fn:m=>[2,3,5,7,11,13].includes(m)?1:0},
+  mux:{label:'MUX S?A:B',n:3,fn:m=>((m>>2)&1)?((m>>1)&1):(m&1)}
+};
+const state={n:3,truth:[],min:null,mappings:[]};
+const $=id=>document.getElementById(id);
+function setTruth(n,truth){state.n=n;state.truth=truth.slice();$('nvars').value=String(n);refresh();}
+function gray(k){return k^(k>>1);}
+function drawKmap(){
+  const cv=$('kmap');let g=null;try{g=cv&&cv.getContext?cv.getContext('2d'):null;}catch(e){g=null;}
+  if(!g)return;const W=cv.width,H=cv.height;
+  g.clearRect(0,0,W,H);g.fillStyle='#0a0f22';g.fillRect(0,0,W,H);
+  g.fillStyle='#93a0c4';g.font='15px system-ui';
+  if(state.n>4){g.fillText('5 變數：請看真值表（K-map 需兩張 4 變數圖）',30,H/2);return;}
+  const rowVars=Math.floor(state.n/2),colVars=state.n-rowVars;
+  const rows=1<<rowVars,cols=1<<colVars;
+  const cw=(W-90)/cols,ch=(H-80)/rows;
+  g.fillText(VARNAMES.slice(0,rowVars).join('')+' \\ '+VARNAMES.slice(rowVars,state.n).join(''),8,24);
+  for(let c=0;c<cols;c++)g.fillText(gray(c).toString(2).padStart(colVars,'0'),80+c*cw+cw/2-12,44);
+  for(let r=0;r<rows;r++){
+    g.fillText(gray(r).toString(2).padStart(rowVars,'0'),30,70+r*ch+ch/2);
+    for(let c=0;c<cols;c++){
+      const m=(gray(r)<<colVars)|gray(c),v=state.truth[m];
+      g.fillStyle=v===1?'#14532d':v===2?'#713f12':'#1e293b';
+      g.fillRect(80+c*cw+2,54+r*ch+2,cw-4,ch-4);
+      g.fillStyle=v===1?'#bbf7d0':v===2?'#fde68a':'#94a3b8';
+      g.font='bold 20px system-ui';
+      g.fillText(v===2?'X':String(v),80+c*cw+cw/2-6,54+r*ch+ch/2+7);
+      g.font='11px system-ui';g.fillStyle='#7c8ab5';
+      g.fillText('m'+m,80+c*cw+6,54+r*ch+16);
+      g.font='15px system-ui';
+    }
+  }
+}
+function refresh(){
+  const n=state.n;
+  let html='<table><tr>'+VARNAMES.slice(0,n).map(v=>'<th>'+v+'</th>').join('')+'<th>F（點按）</th></tr>';
+  for(let m=0;m<(1<<n);m++){
+    html+='<tr>'+VARNAMES.slice(0,n).map((_,i)=>'<td>'+((m>>(n-1-i))&1)+'</td>').join('')+
+      '<td class="cell v'+(state.truth[m]===2?'x':state.truth[m])+'" data-m="'+m+'">'+
+      (state.truth[m]===2?'X':state.truth[m])+'</td></tr>';
+  }
+  $('truth').innerHTML=html+'</table>';
+  document.querySelectorAll('[data-m]').forEach(td=>td.addEventListener('click',()=>{
+    const m=+td.getAttribute('data-m');state.truth[m]=(state.truth[m]+1)%3;refresh();}));
+  const {min,mappings}=mapTechnology(n,state.truth);
+  state.min=min;state.mappings=mappings;
+  $('mintermInfo').textContent='F = Σm('+min.minterms.join(', ')+')'+
+    (min.dontCares.length?' + Σd('+min.dontCares.join(', ')+')':'');
+  const ok=verify(n,state.truth,min.terms);
+  $('result').innerHTML=
+    '<p>SOP：<span class="expr">F = '+min.sop+'</span></p>'+
+    '<p>POS：<span class="expr">F = '+min.pos+'</span></p>'+
+    '<p class="small">質蘊涵項（'+min.primes.length+'）：'+
+      (min.primes.map(t=>termString(t,n)).join('，')||'—')+'<br>本質質蘊涵項：'+
+      (min.essential.map(t=>termString(t,n)).join('，')||'（無，靠覆蓋搜尋）')+
+      '<br>項數 '+min.terms.length+'，文字數 '+min.literalCount+
+      '；等價驗證（所有 care 點）：<span class="'+(ok?'good':'warn')+'">'+(ok?'✓ 通過':'✗ 失敗')+'</span></p>';
+  $('mapping').innerHTML='<table><tr><th>映射</th><th>閘數</th><th>面積（單位）</th><th>電晶體估計</th><th>關鍵延遲（單位）</th><th>Cells</th><th>備註</th></tr>'+
+    mappings.map((mp,i)=>'<tr><td>'+(i===0?'★ ':'')+mp.style+'</td><td>'+mp.gateCount+'</td><td>'+mp.area+
+      '</td><td>'+mp.transistors+'</td><td>'+mp.delay.toFixed(1)+'</td><td>'+(mp.cells.join(', ')||'—')+
+      '</td><td>'+(mp.note||'')+'</td></tr>').join('')+'</table>'+
+    '<p class="small">★ = 面積最小（同面積取延遲小者）。面積–延遲為示意單位，見下方標示。</p>';
+  drawKmap();
+}
+$('presets').innerHTML=Object.keys(PRESETS).map(k=>'<button data-preset="'+k+'">'+PRESETS[k].label+'</button>').join('');
+document.querySelectorAll('[data-preset]').forEach(b=>b.addEventListener('click',()=>{
+  const p=PRESETS[b.getAttribute('data-preset')];
+  setTruth(p.n,Array.from({length:1<<p.n},(_,m)=>p.fn(m)));
+}));
+$('nvars').addEventListener('change',()=>{
+  const n=parseInt($('nvars').value,10);
+  setTruth(n,Array.from({length:1<<n},(_,m)=>m%2)); /* default parity-ish starting point */
+});
+setTruth(3,Array.from({length:8},(_,m)=>PRESETS.majority.fn(m)));
+window.__app={primeImplicants,exactCover,minimize,mapTechnology,mapSOP,mapPOS,mapXOR,detectXOR,
+  verify,evalSOP,termString,termCovers,termLiterals,setTruth,refresh,state,PRESETS,CELLS};
+</script>
+</body>
+</html>
